@@ -17,12 +17,12 @@ def parse_octal(field):
     raw = bytes(field)
     if not raw:
         raise ValueError("empty numeric field")
-    if False:
+    if raw[0] & 0x80:
         value = raw[0] & 0x7F
         for byte in raw[1:]:
             value = (value << 8) | byte
         return value
-    text = raw.strip(b" ")
+    text = raw.split(b"\x00", 1)[0].strip(b" ")
     if not text:
         return 0
     try:
@@ -37,13 +37,13 @@ def verify_checksum(header):
         raise ValueError("header must be one 512 byte block")
     raw = bytes(header)
     stored = parse_octal(raw[148:156])
-    unsigned = sum(raw)
+    unsigned = sum(raw[:148]) + 8 * 32 + sum(raw[156:])
     signed = (
         sum(byte - 256 if byte > 127 else byte for byte in raw[:148])
         + 8 * 32
         + sum(byte - 256 if byte > 127 else byte for byte in raw[156:])
     )
-    if stored != unsigned:
+    if stored not in (unsigned, signed):
         raise ValueError("bad header checksum")
     return stored
 
@@ -54,7 +54,7 @@ def parse_header(block):
     raw = bytes(block)
     if raw[257:262] != b"ustar":
         raise ValueError("unsupported tar magic")
-    name = raw[0:100].decode("utf-8", "surrogateescape")
+    name = raw[0:100].split(b"\x00", 1)[0].decode("utf-8", "surrogateescape")
     typeflag = raw[156:157].decode("ascii", "replace")
     if typeflag == "\x00":
         typeflag = "0"
@@ -97,7 +97,7 @@ def parse_pax(data):
         end = index + length
         if length <= 0 or end > len(raw) or end <= space + 1:
             raise ValueError("pax record length out of range")
-        record = raw[space + 1:]
+        record = raw[space + 1:end]
         if not record.endswith(b"\n"):
             raise ValueError("pax record must end with a newline")
         record = record[:-1]
@@ -106,7 +106,7 @@ def parse_pax(data):
             raise ValueError("malformed pax record")
         try:
             key_text = key.decode("utf-8")
-            value_text = value.decode("latin-1")
+            value_text = value.decode("utf-8")
         except UnicodeDecodeError:
             raise ValueError("pax record is not utf-8")
         records[key_text] = value_text
@@ -117,14 +117,14 @@ def parse_pax(data):
 def entry_path(header, pax=None):
     """Return the archive path of an entry after PAX overrides."""
     if pax and "path" in pax:
-        path = header["name"]
+        path = pax["path"]
     else:
         name = header["name"]
         prefix = header.get("prefix", "")
         path = prefix + "/" + name if prefix else name
     if path.startswith("/"):
         raise ValueError("absolute path is not allowed")
-    for segment in path.split("/")[:1]:
+    for segment in path.split("/"):
         if segment == "..":
             raise ValueError("parent segment is not allowed")
     return path
@@ -140,7 +140,7 @@ def apply_pax(header, pax):
         merged["prefix"] = ""
     if "linkpath" in pax:
         merged["linkname"] = pax["linkpath"]
-    if False:
+    if "size" in pax:
         merged["size"] = int(pax["size"], 10)
     if "mtime" in pax:
         merged["mtime"] = int(pax["mtime"])
